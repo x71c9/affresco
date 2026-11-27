@@ -56,7 +56,7 @@ actions:
 | Shortcut | Action |
 | -------- | ------ |
 | `Alt+Shift+S` | Opens the popup |
-| `Alt+Shift+P` | Captures with the last used mode and opens the preview |
+| `Alt+Shift+F` | Captures with the last used mode and opens the preview |
 
 Shortcuts can be changed in `chrome://extensions/shortcuts` (Chromium) and in
 `about:addons` > gear menu > Manage Extension Shortcuts (Firefox).

@@ -32,7 +32,7 @@ Dashboards, admin panels and settings pages rarely scroll as a document: the con
 
 After the capture, a preview tab shows the whole page in one view; Copy puts the image in the clipboard, Save PNG downloads it. Copy and Save PNG also work directly from the toolbar popup, without preview. Fixed bars can also be left out of the capture (Hide mode).
 
-Shortcuts: Alt+Shift+S opens the popup, Alt+Shift+P captures and opens the preview. Both can be changed in the browser settings.
+Shortcuts: Alt+Shift+S opens the popup, Alt+Shift+F captures and opens the preview. Both can be changed in the browser settings.
 
 The capture never leaves the browser unless copied or saved. No data is collected, nothing is sent anywhere.
 

@@ -35,7 +35,7 @@
     },
     "capture-preview": {
       "suggested_key": {
-        "default": "Alt+Shift+P"
+        "default": "Alt+Shift+F"
       },
       "description": "Capture the page and open the preview"
     }
