@@ -120,14 +120,28 @@ async function capture(tabId, mode) {
 
 // Chromium: one shot of the whole page through the DevTools protocol.
 async function captureDebugger(tabId, m, scale) {
-  // Device pixels = CSS pixels * dpr * clip.scale.
-  const { data } = await api.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', {
-    format: 'png',
-    captureBeyondViewport: true,
-    fromSurface: true,
-    clip: { x: 0, y: 0, width: m.width, height: m.height, scale: scale / m.dpr },
+  const target = { tabId };
+  // A viewport as tall as the page: with captureBeyondViewport alone,
+  // cross-site iframes (painted by another process) stay blank below the
+  // window.
+  await api.debugger.sendCommand(target, 'Emulation.setDeviceMetricsOverride', {
+    width: m.viewportWidth,
+    height: m.height,
+    deviceScaleFactor: 0,
+    mobile: false,
   });
-  return `data:image/png;base64,${data}`;
+  try {
+    await sleep(500);
+    // Device pixels = CSS pixels * dpr * clip.scale.
+    const { data } = await api.debugger.sendCommand(target, 'Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      clip: { x: 0, y: 0, width: m.width, height: m.height, scale: scale / m.dpr },
+    });
+    return `data:image/png;base64,${data}`;
+  } finally {
+    await api.debugger.sendCommand(target, 'Emulation.clearDeviceMetricsOverride').catch(() => {});
+  }
 }
 
 // Firefox: tabs.captureTab renders any rectangle of the page, in chunks.
