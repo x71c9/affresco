@@ -30,8 +30,8 @@ https://github.com/user-attachments/assets/a6bb66c9-60e3-44d6-a4eb-1691b3cc5e20
 
 | Browser | Store |
 | ------- | ----- |
-| Firefox | addons.mozilla.org (link added after the first review) |
-| Chromium, Chrome, Brave | Chrome Web Store (link added after the first review) |
+| Firefox | [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/affresco-full-page-screenshot/) |
+| Chromium, Chrome, Brave | [Chrome Web Store](https://chromewebstore.google.com/detail/lbapjkljcpmfhcabmbcleenihgbpjnni) |
 
 Packages of every version are also attached to the
 [GitHub releases](https://github.com/x71c9/affresco/releases).
