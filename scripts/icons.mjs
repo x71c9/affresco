@@ -11,6 +11,10 @@ import { brackets, gothicA } from './geometry.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 
+// Icon colors: light glyph on a dark square, softer than black and white
+const BACKGROUND = '#242424';
+const FOREGROUND = '#d0d0d0';
+
 // A4: gothic "A" inside screenshot crop marks.
 const glyph = `${brackets(10, 10, 118, 118, 26, 8)} ${gothicA(38, 90, 64, 38, 102, 9, 70, 8)}`;
 // 16 px: drawn on the pixel grid (1 px crop marks, 2 px legs, stepped point)
@@ -27,8 +31,8 @@ const glyph16 = [
   ...pixelRows.flatMap(([y, ...spans]) => spans.map(([x, w]) => r(x, y, w, 1))),
 ].join(' ');
 const icon16 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
-  <path fill="#000000" d="M1 0h14v1h1v14h-1v1h-14v-1h-1v-14h1Z"/>
-  <path fill="#ffffff" d="${glyph16}"/>
+  <path fill="${BACKGROUND}" d="M1 0h14v1h1v14h-1v1h-14v-1h-1v-14h1Z"/>
+  <path fill="${FOREGROUND}" d="${glyph16}"/>
 </svg>
 `;
 // Same design with heavier strokes, for 32 px.
@@ -46,8 +50,8 @@ const icon = (d, { inset, radius, fit, from, to }) => {
   const scale = fit / (to - from);
   const offset = 64 - fit / 2 - from * scale;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="${inset}" y="${inset}" width="${128 - 2 * inset}" height="${128 - 2 * inset}" rx="${radius}" fill="#000000"/>
-  <path fill="#ffffff" fill-rule="evenodd" transform="translate(${offset} ${offset}) scale(${scale})" d="${d}"/>
+  <rect x="${inset}" y="${inset}" width="${128 - 2 * inset}" height="${128 - 2 * inset}" rx="${radius}" fill="${BACKGROUND}"/>
+  <path fill="${FOREGROUND}" fill-rule="evenodd" transform="translate(${offset} ${offset}) scale(${scale})" d="${d}"/>
 </svg>
 `;
 };
