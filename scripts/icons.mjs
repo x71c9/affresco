@@ -13,8 +13,8 @@ const root = new URL('..', import.meta.url).pathname;
 
 // A4: gothic "A" inside screenshot crop marks.
 const glyph = `${brackets(10, 10, 118, 118, 26, 8)} ${gothicA(38, 90, 64, 38, 102, 9, 70, 8)}`;
-// 16 px: drawn on the pixel grid (1 px crop marks, 2 px legs, stepped point),
-// with a 1 px margin for the halo.
+// 16 px: drawn on the pixel grid (1 px crop marks, 2 px legs, stepped point)
+// inside a black square with the corner pixels cut.
 const r = (x, y, w, h) => `M${x} ${y}h${w}v${h}h${-w}Z`;
 const pixelRows = [
   // [y, [x, width], ...] for the A, columns 4..11
@@ -27,18 +27,8 @@ const glyph16 = [
   ...pixelRows.flatMap(([y, ...spans]) => spans.map(([x, w]) => r(x, y, w, 1))),
 ].join(' ');
 const icon16 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
-  <defs>
-    <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
-      <feMorphology in="SourceAlpha" operator="dilate" radius="1" result="dilated"/>
-      <feFlood flood-color="#ffffff" flood-opacity="0.35"/>
-      <feComposite in2="dilated" operator="in" result="glow"/>
-      <feMerge>
-        <feMergeNode in="glow"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-  </defs>
-  <path filter="url(#glow)" fill="#000000" d="${glyph16}"/>
+  <path fill="#000000" d="M1 0h14v1h1v14h-1v1h-14v-1h-1v-14h1Z"/>
+  <path fill="#ffffff" d="${glyph16}"/>
 </svg>
 `;
 // Same design with heavier strokes, for 32 px.
@@ -49,30 +39,26 @@ const logo = (fill) => `<svg xmlns="http://www.w3.org/2000/svg" width="1280" hei
 </svg>
 `;
 
-// Black glyph with a white halo, readable on light and dark toolbars.
-const icon = (d) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 136 136">
-  <defs>
-    <filter id="glow" filterUnits="userSpaceOnUse" x="-4" y="-4" width="136" height="136">
-      <feMorphology in="SourceAlpha" operator="dilate" radius="1.2" result="dilated"/>
-      <feGaussianBlur in="dilated" stdDeviation="1.6" result="blurred"/>
-      <feFlood flood-color="#ffffff" flood-opacity="0.85"/>
-      <feComposite in2="blurred" operator="in" result="glow"/>
-      <feMerge>
-        <feMergeNode in="glow"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-  </defs>
-  <path filter="url(#glow)" fill="#000000" fill-rule="evenodd" d="${d}"/>
+// White glyph on a black square with slightly rounded corners, no shadow.
+// `inset` leaves the transparent padding of the Chrome Web Store guidelines
+// (96x96 artwork in 128x128); `fit` is the size of the glyph in the square.
+const icon = (d, { inset, radius, fit, from, to }) => {
+  const scale = fit / (to - from);
+  const offset = 64 - fit / 2 - from * scale;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect x="${inset}" y="${inset}" width="${128 - 2 * inset}" height="${128 - 2 * inset}" rx="${radius}" fill="#000000"/>
+  <path fill="#ffffff" fill-rule="evenodd" transform="translate(${offset} ${offset}) scale(${scale})" d="${d}"/>
 </svg>
 `;
+};
 
 await mkdir(join(root, '.github'), { recursive: true });
 await mkdir(join(root, 'icons'), { recursive: true });
 await writeFile(join(root, '.github/logo-light.svg'), logo('#000000'));
 await writeFile(join(root, '.github/logo-dark.svg'), logo('#ffffff'));
-const iconSvg = icon(glyph);
-const iconSmallSvg = icon(glyphSmall);
+// The glyph spans 10..118, the 32 px glyph 6..122
+const iconSvg = icon(glyph, { inset: 16, radius: 8, fit: 70, from: 10, to: 118 });
+const iconSmallSvg = icon(glyphSmall, { inset: 0, radius: 10, fit: 96, from: 6, to: 122 });
 await writeFile(join(root, 'icons/icon.svg'), iconSvg);
 await writeFile(join(root, 'icons/icon-small.svg'), iconSmallSvg);
 await writeFile(join(root, 'icons/icon-16.svg'), icon16);

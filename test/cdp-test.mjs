@@ -31,10 +31,16 @@ try {
   const scale = Math.min(m.dpr, 16384 / Math.max(m.width, m.height));
   // A tab that is not in front can hang on captureScreenshot in headless mode.
   await p.send('Page.bringToFront');
+  // Same steps as captureDebugger in src/background.js.
+  await p.send('Emulation.setDeviceMetricsOverride', {
+    width: m.viewportWidth, height: m.height, deviceScaleFactor: 0, mobile: false,
+  });
+  await sleep(500);
   const { data } = await p.send('Page.captureScreenshot', {
-    format: 'png', captureBeyondViewport: true, fromSurface: true,
+    format: 'png', fromSurface: true,
     clip: { x: 0, y: 0, width: m.width, height: m.height, scale: scale / m.dpr },
   });
+  await p.send('Emulation.clearDeviceMetricsOverride');
   await writeFile(out, Buffer.from(data, 'base64'));
   await p.evaluate('affrescoRestore()');
   console.log(`wrote ${out}`);
