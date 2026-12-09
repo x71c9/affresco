@@ -268,3 +268,177 @@ async function affrescoScrollTo(to) {
   }
   return window.scrollY;
 }
+
+// Application pages that are a frame around one iframe (online office
+// editors: Word and Excel on SharePoint and OneDrive): the page does not
+// scroll and an iframe covers most of the window. Returns the iframe content
+// box, or null when the regular capture applies.
+function affrescoShell() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const root = document.scrollingElement || document.documentElement;
+  if (root.scrollHeight > vh + 2) return null;
+  for (const el of document.querySelectorAll('*')) {
+    if (el.clientHeight < vh * 0.4 || el.scrollHeight <= el.clientHeight + 1) continue;
+    if (/(auto|scroll)/.test(getComputedStyle(el).overflowY)) return null;
+  }
+  let best = null;
+  for (const f of document.querySelectorAll('iframe, frame')) {
+    const r = f.getBoundingClientRect();
+    const w = Math.min(r.right, vw) - Math.max(r.left, 0);
+    const h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+    if (w <= 0 || h <= 0 || w * h < vw * vh * 0.5) continue;
+    if (best && w * h <= best.area) continue;
+    best = {
+      area: w * h,
+      x: r.left + f.clientLeft,
+      y: r.top + f.clientTop,
+      width: f.clientWidth,
+      height: f.clientHeight,
+    };
+  }
+  if (!best) return null;
+  return {
+    frame: { x: best.x, y: best.y, width: best.width, height: best.height },
+    viewportWidth: vw,
+    viewportHeight: vh,
+    dpr: window.devicePixelRatio || 1,
+    title: document.title,
+    url: location.href,
+  };
+}
+
+// Size of the frame it runs in: identifies the iframe found by affrescoShell.
+function affrescoFrameSize() {
+  return { width: window.innerWidth, height: window.innerHeight, top: window === window.top };
+}
+
+// Inside the iframe: finds the largest scroll container and the parts that
+// stay put while it scrolls. Editors that draw only the content near the
+// window (pages, canvas tiles) cannot be expanded: the capture scrolls this
+// container and stitches the shots. Frozen bands at its top (column headers,
+// frozen rows) appear once; other boxes that do not scroll with the content
+// (floating buttons) are hidden after the first shot.
+async function affrescoInnerPrepare() {
+  if (window.__affrescoInner) return { error: 'a capture is already in progress on this page' };
+  const vh = window.innerHeight;
+  let el = null;
+  for (const e of document.querySelectorAll('*')) {
+    if (e.clientHeight < vh * 0.4 || e.scrollHeight <= e.clientHeight + 1) continue;
+    if (!/(auto|scroll)/.test(getComputedStyle(e).overflowY)) continue;
+    if (!el || e.clientWidth * e.clientHeight > el.clientWidth * el.clientHeight) el = e;
+  }
+  if (!el) return null;
+  const state = { el, top: el.scrollTop, left: el.scrollLeft, styles: new Map(), overlays: [] };
+  window.__affrescoInner = state;
+
+  // Waits until the content stops changing after a scroll (min 400 ms, max 3 s).
+  const settle = async () => {
+    const t0 = performance.now();
+    let last = t0;
+    const observer = new MutationObserver(() => (last = performance.now()));
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    while (performance.now() - last < 300 && performance.now() - t0 < 3000) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    observer.disconnect();
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+      setTimeout(resolve, 100);
+    });
+  };
+
+  // No caret or focus ring in the capture.
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  el.scrollLeft = 0;
+  el.scrollTop = 0;
+  await settle();
+
+  const r = el.getBoundingClientRect();
+  const box = {
+    x: r.left + el.clientLeft,
+    y: r.top + el.clientTop,
+    width: el.clientWidth,
+    height: el.clientHeight,
+  };
+  const overlaps = (q) =>
+    q.width > 0 && q.height > 0 &&
+    q.bottom > box.y && q.top < box.y + box.height &&
+    q.right > box.x && q.left < box.x + box.width;
+  const candidates = [];
+  for (const e of document.body.querySelectorAll('*')) {
+    if (e.contains(el)) continue;
+    const q = e.getBoundingClientRect();
+    if (overlaps(q)) candidates.push([e, q.top]);
+  }
+  // Scroll a little and see what moved.
+  el.scrollTop = Math.min(200, el.scrollHeight - el.clientHeight);
+  await settle();
+  const moved = new Set();
+  const still = [];
+  for (const [e, top] of candidates) {
+    if (!e.isConnected) continue;
+    const q = e.getBoundingClientRect();
+    if (Math.abs(q.top - top) > 0.5) moved.add(e);
+    else still.push([e, q]);
+  }
+  // Boxes holding moving content are wrappers, not frozen parts.
+  const holders = new Set();
+  for (const e of moved) {
+    for (let p = e.parentElement; p && p !== el && !holders.has(p); p = p.parentElement) holders.add(p);
+  }
+  const frozen = still.filter(([e, q]) => !holders.has(e) && q.width * q.height < box.width * box.height * 0.5);
+  // Wide frozen boxes from the top edge down make the band.
+  let band = 0;
+  for (const [, q] of [...frozen].sort((a, b) => a[1].top - b[1].top)) {
+    if (q.width < box.width * 0.5 || q.top > box.y + band + 2) continue;
+    band = Math.max(band, q.bottom - box.y);
+  }
+  band = Math.min(Math.ceil(band), Math.floor(box.height / 2));
+  state.overlays = frozen.filter(([, q]) => q.bottom > box.y + band + 1).map(([e]) => e);
+
+  el.scrollTop = 0;
+  await settle();
+  return { ...box, scrollHeight: el.scrollHeight, band };
+}
+
+// Scrolls the container of affrescoInnerPrepare to `to` and returns the real
+// scroll top once the content is drawn.
+async function affrescoInnerScrollTo(to) {
+  const state = window.__affrescoInner;
+  if (!state) return null;
+  if (to > 0) {
+    for (const e of state.overlays) {
+      if (!state.styles.has(e)) state.styles.set(e, e.getAttribute('style'));
+      e.style.setProperty('visibility', 'hidden', 'important');
+    }
+  }
+  state.el.scrollTop = to;
+  const t0 = performance.now();
+  let last = t0;
+  const observer = new MutationObserver(() => (last = performance.now()));
+  observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  while (performance.now() - last < 300 && performance.now() - t0 < 3000) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  observer.disconnect();
+  await new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+    setTimeout(resolve, 100);
+  });
+  return state.el.scrollTop;
+}
+
+function affrescoInnerRestore() {
+  const state = window.__affrescoInner;
+  if (!state) return;
+  for (const [e, style] of state.styles) {
+    if (style === null) e.removeAttribute('style');
+    else e.setAttribute('style', style);
+  }
+  state.el.scrollTop = state.top;
+  state.el.scrollLeft = state.left;
+  delete window.__affrescoInner;
+}

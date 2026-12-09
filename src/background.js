@@ -16,6 +16,8 @@ const isFirefox = typeof api.runtime.getBrowserInfo === 'function';
 const MAX_SIDE = hasDebugger ? 16384 : 32000;
 const MAX_AREA = 250_000_000;
 const RECT_CHUNK = 4000;
+// CSS pixels left out at the edges of each stitched shot of a scroll container.
+const EDGE = 8;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -81,6 +83,23 @@ async function run(tabId, func, args = []) {
   return res?.result;
 }
 
+// Waits until the viewport height stops changing (the bar appears some time
+// after the debugger attaches): at least 400 ms, at most 2 s.
+async function waitForStableViewport(tabId) {
+  const height = () => run(tabId, () => window.innerHeight).catch(() => null);
+  const t0 = Date.now();
+  let last = await height();
+  let since = Date.now();
+  while (Date.now() - t0 < 2000) {
+    await sleep(100);
+    const now = await height();
+    if (now !== last) {
+      last = now;
+      since = Date.now();
+    } else if (Date.now() - since >= 400) break;
+  }
+}
+
 function outputScale(m) {
   const bySide = MAX_SIDE / Math.max(m.width, m.height);
   const byArea = Math.sqrt(MAX_AREA / (m.width * m.height));
@@ -94,8 +113,10 @@ async function capture(tabId, mode) {
       await api.debugger.attach({ tabId }, '1.3');
       attached = true;
       // The "debugging this browser" bar resizes the viewport: let it settle.
-      await sleep(400);
+      await waitForStableViewport(tabId);
     }
+    const inner = await captureShell(tabId, mode);
+    if (inner) return inner;
     const m = await run(tabId, affrescoPrepare, [mode]);
     if (!m) throw new Error('page did not respond');
     if (m.error) throw new Error(m.error);
@@ -116,6 +137,196 @@ async function capture(tabId, mode) {
     await run(tabId, affrescoRestore).catch(() => {});
     if (attached) await api.debugger.detach({ tabId }).catch(() => {});
   }
+}
+
+// Pages that are a frame around one iframe whose content scrolls inside it
+// (Word and Excel on SharePoint and OneDrive): the content is drawn only near
+// the window, so it is captured by scrolling its container and stitching the
+// shots. Returns null when the page is not such a frame.
+async function captureShell(tabId, mode) {
+  const shell = await run(tabId, affrescoShell).catch(() => null);
+  if (!shell) return null;
+  const frame = await openFrame(tabId, shell.frame);
+  if (!frame) return null;
+  try {
+    const s = await frame.run(affrescoInnerPrepare);
+    if (!s) return null;
+    if (s.error) throw new Error(s.error);
+    // Scroll container in page coordinates.
+    const box = { x: shell.frame.x + s.x, y: shell.frame.y + s.y, width: s.width, height: s.height };
+    const keep = mode !== 'hide';
+    // Keep: the page around the container (toolbars above, status bar below)
+    // appears once, at its place. Hide: only the content of the container.
+    const below = keep ? Math.max(0, shell.viewportHeight - (box.y + box.height)) : 0;
+    const origin = keep ? { x: 0, y: box.y } : { x: box.x, y: 0 };
+    const m = {
+      width: keep ? shell.viewportWidth : box.width,
+      height: origin.y + s.scrollHeight + below,
+      dpr: shell.dpr,
+    };
+    const scale = outputScale(m);
+    const shoot = shooter(tabId, shell, scale);
+    const { canvas, ctx } = makeCanvas(m, scale);
+    const draw = (bitmap, rect, x, y) => {
+      ctx.drawImage(
+        bitmap,
+        0, 0, bitmap.width, bitmap.height,
+        Math.round(x * scale), Math.round(y * scale),
+        Math.round(rect.width * scale), Math.round(rect.height * scale),
+      );
+      bitmap.close();
+    };
+    // First shot: the container with its frozen band, and the page above it.
+    const first = keep ? { x: 0, y: 0, width: shell.viewportWidth, height: box.y + box.height } : box;
+    draw(await shoot(first), first, 0, 0);
+    if (keep) fillSides(ctx, scale, box, shell.viewportWidth, s.scrollHeight - box.height);
+    // Then the content below the band, one container height at a time. Each
+    // shot leaves out an edge below the band and the next one covers the
+    // bottom edge of the previous: shadows drawn along the edges of the
+    // container do not repeat at every seam.
+    const edge = Math.min(EDGE, Math.floor((box.height - s.band) / 4));
+    const step = box.height - s.band - 2 * edge;
+    const rest = { x: box.x, y: box.y + s.band + edge, width: box.width, height: box.height - s.band - edge };
+    let top = 0;
+    for (let i = 0; top + box.height < s.scrollHeight - 1 && i < 500; i++) {
+      const next = await frame.run(affrescoInnerScrollTo, [top + step]);
+      if (next === null || next <= top) break;
+      top = next;
+      draw(await shoot(rest), rest, rest.x - origin.x, origin.y + top + s.band + edge);
+    }
+    if (below > 0) {
+      const bar = { x: 0, y: box.y + box.height, width: shell.viewportWidth, height: below };
+      draw(await shoot(bar), bar, 0, origin.y + s.scrollHeight);
+    }
+    return {
+      dataUrl: await canvasToDataUrl(canvas),
+      filename: fileName(shell.url),
+      width: m.width,
+      height: m.height,
+      url: shell.url,
+      title: shell.title,
+    };
+  } finally {
+    await frame.run(affrescoInnerRestore).catch(() => {});
+  }
+}
+
+// Beside the scroll container (its scrollbar, side panels) the page is shot
+// only once: below the first shot these areas take their most frequent
+// colour in it.
+function fillSides(ctx, scale, box, viewportWidth, height) {
+  const sides = [[0, box.x], [box.x + box.width, viewportWidth]].filter(([a, b]) => b - a >= 1);
+  for (const [a, b] of sides) {
+    const x = Math.floor(((a + b) / 2) * scale);
+    const counts = new Map();
+    for (let i = 1; i <= 9; i++) {
+      const y = Math.floor((box.y + (box.height * i) / 10) * scale);
+      const [r, g, bl] = ctx.getImageData(x, y, 1, 1).data;
+      const key = `rgb(${r}, ${g}, ${bl})`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    ctx.fillStyle = [...counts].sort((p, q) => q[1] - p[1])[0][0];
+    ctx.fillRect(
+      Math.floor(a * scale), Math.floor((box.y + box.height) * scale),
+      Math.ceil((b - a) * scale), Math.ceil(height * scale),
+    );
+  }
+}
+
+// Runs page functions in the iframe that fills the page. Frames the extension
+// can script (same origin as the page) go through the scripting API; on
+// Chromium, frames of other sites (rendered by another process) go through
+// the debugger's child sessions, which need no host permission.
+async function openFrame(tabId, rect) {
+  const fits = (size) =>
+    size && !size.top && Math.abs(size.width - rect.width) <= 2 && Math.abs(size.height - rect.height) <= 2;
+  const results = await api.scripting
+    .executeScript({ target: { tabId, allFrames: true }, func: affrescoFrameSize })
+    .catch(() => []);
+  const hit = results.find((r) => r.frameId !== 0 && fits(r.result));
+  if (hit) {
+    return {
+      run: async (func, args = []) => {
+        const [res] = await api.scripting.executeScript({ target: { tabId, frameIds: [hit.frameId] }, func, args });
+        return res?.result;
+      },
+    };
+  }
+  if (!hasDebugger) return null;
+  const sessions = [];
+  const onEvent = (source, method, params) => {
+    if (source.tabId !== tabId || source.sessionId || method !== 'Target.attachedToTarget') return;
+    if (params.targetInfo?.type === 'iframe') sessions.push(params.sessionId);
+  };
+  api.debugger.onEvent.addListener(onEvent);
+  try {
+    await api.debugger.sendCommand({ tabId }, 'Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+    });
+    // Frames that already exist are reported right after.
+    await sleep(300);
+  } catch {
+    return null;
+  } finally {
+    api.debugger.onEvent.removeListener(onEvent);
+  }
+  for (const sessionId of sessions) {
+    const run = (func, args = []) => evaluateIn({ tabId, sessionId }, func, args);
+    if (fits(await run(affrescoFrameSize).catch(() => null))) return { run };
+  }
+  return null;
+}
+
+async function evaluateIn(target, func, args) {
+  const r = await api.debugger.sendCommand(target, 'Runtime.evaluate', {
+    expression: `(${func})(...${JSON.stringify(args)})`,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (r.exceptionDetails) {
+    throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  }
+  return r.result.value;
+}
+
+// Returns a function that captures a rectangle of the visible page (CSS
+// pixels) as a bitmap, with the method available in this browser.
+function shooter(tabId, shell, scale) {
+  if (hasDebugger) {
+    return async (rect) => {
+      const { data } = await api.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+        clip: { ...rect, scale: scale / shell.dpr },
+      });
+      return createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+    };
+  }
+  if (hasCaptureTab) {
+    return async (rect) => {
+      const url = await api.tabs.captureTab(tabId, { format: 'png', rect, scale });
+      return createImageBitmap(await (await fetch(url)).blob());
+    };
+  }
+  let lastShot = 0;
+  return async (rect) => {
+    const { windowId } = await api.tabs.get(tabId);
+    // Chromium allows two captureVisibleTab calls per second.
+    if (!isFirefox) await sleep(Math.max(0, lastShot + 550 - Date.now()));
+    lastShot = Date.now();
+    const url = await api.tabs.captureVisibleTab(windowId, { format: 'png' });
+    const full = await createImageBitmap(await (await fetch(url)).blob());
+    const px = full.width / shell.viewportWidth;
+    const bitmap = await createImageBitmap(
+      full,
+      Math.round(rect.x * px), Math.round(rect.y * px),
+      Math.round(rect.width * px), Math.round(rect.height * px),
+    );
+    full.close();
+    return bitmap;
+  };
 }
 
 // Chromium: one shot of the whole page through the DevTools protocol.

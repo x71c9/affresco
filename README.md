@@ -93,6 +93,33 @@ included.
 | Firefox | `tabs.captureTab` with a page rectangle, in 4000 px pieces stitched on a canvas |
 | Fallback | scrolls the prepared page one viewport at a time and stitches `tabs.captureVisibleTab` shots |
 
+### Application frames
+
+Some pages are a frame around one iframe that holds the whole application:
+Word and Excel on SharePoint and OneDrive, where the document comes from
+`*.officeapps.live.com`. The page does not scroll, the content scrolls in a
+container inside the iframe and is drawn only near the window (Word pages,
+Excel cell tiles on canvas), so expanding the container would leave it blank.
+When the page does not scroll and an iframe covers at least half of the window,
+affresco:
+
+1. runs its script in the iframe: through the scripting API when the frame
+   has the origin of the page, through a debugger child session
+   (`Target.setAutoAttach`) when it comes from another site, which needs no
+   host permission (Chromium only);
+2. picks the largest scroll container in the iframe, scrolls it a little and
+   records what does not move: a band at its top (column headers, frozen rows)
+   and floating boxes over it (buttons);
+3. scrolls the container one height at a time, waits until the content stops
+   changing (at least 400 ms, at most 3 s) and captures its rectangle; the band
+   and the floating boxes appear only in the first shot, 8 px along the edges
+   of each later shot are left out so that shadows drawn there do not repeat;
+4. stitches the shots: in keep mode with the page around the container
+   (toolbars above, status bar below) once, in hide mode the content of the
+   container only.
+
+The scroll position of the container is restored after the capture.
+
 ### Permissions
 
 | Permission | Use |
@@ -111,7 +138,13 @@ See [PRIVACY.md](PRIVACY.md): no data is collected.
   (Firefox) on the longest side.
 - Content still loading after the 6 s wait is captured in its loading state.
 - Virtualized lists (rows rendered only while visible) show only the rendered
-  rows.
+  rows, except in application frames.
+- Application frames are captured to the full height of their scroll
+  container, not its width: columns outside the window are left out. In keep
+  mode the areas beside the container (scrollbar, side panels) appear only in
+  the first shot and are filled with their most frequent colour below it.
+- On Firefox, application frames from another site are captured as the
+  visible window only, unless the extension has access to that site.
 - On Chromium the viewport grows to the page size during the capture: elements
   sized in `vh` units may come out taller.
 - Pages where browsers block extensions (`chrome://`, `about:`, the extension
