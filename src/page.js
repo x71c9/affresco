@@ -61,18 +61,50 @@ async function affrescoPrepare(mode) {
     fixed.push({ el, r });
   }
 
+  // A fixed layer over most of the window that holds a scroll container (a
+  // full-screen task or document view opened over a list) is the page to
+  // capture: its content counts, it grows with it, and the scroll containers
+  // hidden behind it stay as they are.
+  const vw = window.innerWidth;
+  let layer = null;
+  for (const f of fixed) {
+    const w = Math.min(f.r.right, vw) - Math.max(f.r.left, 0);
+    const h = Math.min(f.r.bottom, vh) - Math.max(f.r.top, 0);
+    if (w * h < vw * vh * 0.5 || !scrollers.some((s) => f.el.contains(s))) continue;
+    if (!layer || w * h > layer.area) layer = { ...f, area: w * h };
+  }
+  // Hidden behind the layer: at least nine tenths of the box under it.
+  const covered = (r) => {
+    if (!layer || r.width === 0 || r.height === 0) return false;
+    const w = Math.min(r.right, layer.r.right) - Math.max(r.left, layer.r.left);
+    const h = Math.min(r.bottom, layer.r.bottom) - Math.max(r.top, layer.r.top);
+    return w > 0 && h > 0 && w * h >= r.width * r.height * 0.9;
+  };
+  if (layer) {
+    fixed.splice(fixed.indexOf(fixed.find((f) => f.el === layer.el)), 1);
+    for (let i = scrollers.length - 1; i >= 0; i--) {
+      const s = scrollers[i];
+      if (!layer.el.contains(s) && covered(s.getBoundingClientRect())) scrollers.splice(i, 1);
+    }
+  }
+  // Bottom edge of the frame the side columns run along: the window, or the
+  // layer when it stops short of it.
+  const frameBottom = layer ? layer.r.bottom : vh;
+
   // Side columns sized to the viewport (menus in flex/grid shells): they end
   // at the bottom of the screen and later stretch to the end of the page.
-  const vw = window.innerWidth;
+  // Nested boxes that span the same height stretch too: a column whose inner
+  // container has its own height would otherwise stay as tall as the window.
   const columns = [];
   for (const el of elements) {
     if (el === document.documentElement || el === document.body) continue;
     const r = el.getBoundingClientRect();
-    if (Math.abs(r.bottom - vh) > 2 || r.top > vh * 0.3 || r.height < vh * 0.6) continue;
+    if (Math.abs(r.bottom - vh) > 2 && Math.abs(r.bottom - frameBottom) > 2) continue;
+    if (r.top > vh * 0.3 || r.height < vh * 0.6) continue;
     if (r.width > vw * 0.5 || r.width === 0) continue;
     if (scrollers.some((s) => s.contains(el) || el.contains(s))) continue;
     if (fixed.some((f) => f.el.contains(el))) continue;
-    if (columns.some((c) => c.el.contains(el))) continue;
+    if (layer && (layer.el.contains(el) || covered(r))) continue;
     columns.push({ el, r });
   }
 
@@ -89,7 +121,25 @@ async function affrescoPrepare(mode) {
   if (document.body) unlock(document.body);
   for (const el of scrollers) {
     unlock(el);
-    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) unlock(p);
+    // Inside the layer the unlocking stops at the layer: the shell around it
+    // keeps its size.
+    const stop = layer && layer.el.contains(el) ? layer.el.parentElement : document.body;
+    for (let p = el.parentElement; p && p !== stop; p = p.parentElement) unlock(p);
+  }
+  if (layer) {
+    // Out of the fixed position, at the same place, as tall as its content.
+    set(layer.el, 'position', 'absolute');
+    set(layer.el, 'top', `${layer.r.top}px`);
+    set(layer.el, 'left', `${layer.r.left}px`);
+    set(layer.el, 'right', 'auto');
+    set(layer.el, 'bottom', 'auto');
+    set(layer.el, 'box-sizing', 'border-box');
+    set(layer.el, 'width', `${layer.r.width}px`);
+    set(layer.el, 'min-height', `${layer.r.height}px`);
+    await frame();
+    const now = layer.el.getBoundingClientRect();
+    set(layer.el, 'top', `${2 * layer.r.top - now.top}px`);
+    set(layer.el, 'left', `${2 * layer.r.left - now.left}px`);
   }
 
   // 4. Sticky elements sit at their natural place when the page is at the top.
@@ -167,9 +217,14 @@ async function affrescoPrepare(mode) {
     if (s.visibility !== 'hidden' && s.opacity !== '0') contentBottom = r.bottom;
   }
   contentBottom += window.scrollY;
-  const contentHeight = contentBottom > 0
+  let contentHeight = contentBottom > 0
     ? Math.min(docHeight, Math.ceil(contentBottom) + 24)
     : docHeight;
+  if (layer) {
+    // The layer ends the page, with the margin it had below it in the window.
+    const layerBottom = layer.el.getBoundingClientRect().bottom + window.scrollY + (vh - layer.r.bottom);
+    contentHeight = Math.max(contentHeight, Math.ceil(layerBottom));
+  }
 
   // 7. Fixed elements: hide them, or pin them as absolute boxes on the page.
   let pageHeight = contentHeight;
@@ -209,7 +264,8 @@ async function affrescoPrepare(mode) {
   }
 
   for (const c of columns) {
-    const h = `${pageHeight - c.r.top}px`;
+    // Columns along the layer keep the margin below them.
+    const h = `${pageHeight - c.r.top - (vh - c.r.bottom)}px`;
     set(c.el, 'height', h);
     set(c.el, 'min-height', h);
     set(c.el, 'max-height', 'none');

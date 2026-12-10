@@ -71,7 +71,8 @@ Before the capture, a script injected into the current tab:
 1. scrolls the window and every large scroll container to the top;
 2. records the position of every `position: fixed` element;
 3. expands scroll containers and their ancestors (`overflow: visible`,
-   `height: auto`), so the document takes the full content height;
+   `height: auto`), so the document takes the full content height; a
+   full-screen layer (see below) becomes the page instead;
 4. turns `position: sticky` elements into static ones, hides tooltips and
    removes the focus from the active element;
 5. scrolls through the page so lazy content (IntersectionObserver,
@@ -82,10 +83,22 @@ Before the capture, a script injected into the current tab:
    as the page, and trims the blank area below it;
 7. keeps fixed elements as absolutely positioned boxes (keep mode) or hides
    them (hide mode);
-8. stretches narrow side columns sized to the viewport to the end of the page.
+8. stretches narrow side columns sized to the viewport to the end of the page,
+   together with the nested boxes that span the same height.
 
 The page is then captured and every change is reverted, scroll positions
 included.
+
+### Full-screen layers
+
+Some applications open a view over the current page as a fixed layer: a task
+in a task tracker opened over its list, for example. A `position: fixed`
+element that covers at least half of the window and holds a scroll container
+is captured as the page: it becomes an absolutely positioned box at the same
+place that grows with its content, its scroll containers expand up to it, and
+the page ends with it. Scroll containers hidden behind it (at least nine tenths
+covered) and the shell around it keep their size; side columns that end at
+its bottom edge stretch with it.
 
 | Browser | Capture method |
 | ------- | -------------- |
