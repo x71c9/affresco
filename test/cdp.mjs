@@ -52,6 +52,20 @@ export async function connect(wsUrl) {
   return { ws, send, evaluate, close: () => ws.close() };
 }
 
+// The service worker of the extension under test. Some browser builds load
+// other extensions too: it is picked by name.
+export async function extensionWorker(browser) {
+  for (let i = 0; i < 50; i++) {
+    await sleep(200);
+    for (const t of (await browser.list()).filter((t) => t.type === 'service_worker')) {
+      const c = await connect(t.webSocketDebuggerUrl);
+      if ((await c.evaluate('chrome.runtime.getManifest().short_name')) === 'Affresco') return c;
+      c.close();
+    }
+  }
+  return null;
+}
+
 // Headless tabs start hidden: rAF and IntersectionObserver would never run.
 export async function makeVisible(target) {
   await target.send('Page.enable');

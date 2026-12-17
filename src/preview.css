@@ -1,6 +1,8 @@
 :root {
   color-scheme: light dark;
   --accent: #4f46e5;
+  --accent-hover: #4038c7;
+  --accent-active: #312a9e;
   --line: color-mix(in srgb, currentColor 18%, transparent);
   --header: 56px;
   --pad: 28px;
@@ -77,13 +79,25 @@ button {
   cursor: pointer;
   white-space: nowrap;
 }
-button:hover {
+button:hover:enabled {
   border-color: color-mix(in srgb, currentColor 40%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+button:active:enabled {
+  background: color-mix(in srgb, currentColor 22%, transparent);
 }
 button.primary {
   border-color: var(--accent);
   background: var(--accent);
   color: #fff;
+}
+button.primary:hover:enabled {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+button.primary:active:enabled {
+  border-color: var(--accent-active);
+  background: var(--accent-active);
 }
 button:disabled {
   opacity: 0.5;
