@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node build.mjs && node test/cdp-test.mjs && node test/e2e-preview.mjs",
+    "test": "node build.mjs && node test/cdp-test.mjs && node test/e2e-preview.mjs && node test/e2e-area.mjs",
     "lint": "web-ext lint --source-dir dist/firefox",
     "icons": "node scripts/icons.mjs",
     "start:firefox": "web-ext run --source-dir dist/firefox",

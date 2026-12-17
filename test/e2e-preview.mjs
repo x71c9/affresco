@@ -12,7 +12,7 @@ import { cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { check, connect, launch, makeVisible, sleep } from './cdp.mjs';
+import { check, connect, extensionWorker, launch, makeVisible, sleep } from './cdp.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const work = await mkdtemp(join(tmpdir(), 'affresco-e2e-'));
@@ -90,16 +90,7 @@ const cleanup = () => { browser.close(); server.close(); frameServer.close(); };
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { cleanup(); process.exit(1); });
 
 try {
-  // Some browser builds load other extensions too: pick ours by name.
-  let w;
-  for (let i = 0; i < 50 && !w; i++) {
-    await sleep(200);
-    for (const t of (await browser.list()).filter((t) => t.type === 'service_worker')) {
-      const c = await connect(t.webSocketDebuggerUrl);
-      if ((await c.evaluate('chrome.runtime.getManifest().short_name')) === 'Affresco') { w = c; break; }
-      c.close();
-    }
-  }
+  const w = await extensionWorker(browser);
   check(w, 'extension service worker is running');
   // The browser drops a suggested shortcut that conflicts with its own ones
   // (Alt+Shift+P creates a tab group in recent Chromium versions)
@@ -123,7 +114,7 @@ try {
     const keepFront = setInterval(() => makeVisible(p).catch(() => {}), 300);
     const res = await w.evaluate(`(async () => {
       const [tab] = await chrome.tabs.query({ url: ${JSON.stringify(url)} });
-      return capturePreview(tab.id, 'keep');
+      return capturePreview(tab.id, { mode: 'keep' });
     })()`);
     clearInterval(keepFront);
     check(res?.id, 'capture is stored');

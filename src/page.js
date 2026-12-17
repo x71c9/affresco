@@ -1,11 +1,56 @@
 // Functions injected into the captured tab with scripting.executeScript.
 // Each one must stay self-contained: it is serialized and run in the page.
 
-async function affrescoPrepare(mode) {
+// Finds what scrolls in the page (the window, or the main scroll container)
+// and the part of it between two scroll percentages: from the top of the window
+// at `from` to the bottom of the window at `to` (0-100: everything, equal
+// values: one window). With `edge` ('from' or 'to') it also scrolls there, so
+// the popup slider shows where the capture starts or ends. The two points are
+// remembered in pixels: content that loads later, or a window that gets
+// shorter, does not move them.
+function affrescoMarkRange(from, to, edge = null) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const root = document.scrollingElement || document.documentElement;
+  let known = window.__affrescoRange;
+  if (known && (known.url !== location.href || known.width !== vw || !known.el.isConnected)) known = null;
+  if (!edge && known && known.from === from && known.to === to) return { start: known.start, end: known.end };
+  let best = null;
+  for (const el of document.querySelectorAll('*')) {
+    if (el === root || el.clientHeight < vh * 0.4 || el.scrollHeight <= el.clientHeight + 1) continue;
+    if (!/(auto|scroll)/.test(getComputedStyle(el).overflowY)) continue;
+    const r = el.getBoundingClientRect();
+    const w = Math.min(r.right, vw) - Math.max(r.left, 0);
+    const h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+    if (w <= 0 || h <= 0) continue;
+    // A container hidden behind a layer comes after the ones on top.
+    const top = document.elementFromPoint(Math.max(r.left, 0) + w / 2, Math.max(r.top, 0) + h / 2);
+    const rank = w * h + (el.contains(top) ? vw * vh : 0);
+    if (!best || rank > best.rank) best = { el, rank };
+  }
+  // A page that scrolls as a document, unless a fixed layer covers it.
+  let layered = false;
+  for (let p = best?.el; p; p = p.parentElement) layered ||= getComputedStyle(p).position === 'fixed';
+  const el = best && (layered || root.scrollHeight <= vh + 2) ? best.el : root;
+  if (known?.el !== el) known = null;
+  const at = (percent) => Math.round(((el.scrollHeight - el.clientHeight) * percent) / 100);
+  // The edge that did not move stays where it was.
+  const start = known && known.from === from && edge !== 'from' ? known.start : at(from);
+  const end = known && known.to === to && edge !== 'to' ? known.end : at(to) + el.clientHeight;
+  const range = { start, end: Math.max(end, start + el.clientHeight) };
+  window.__affrescoRange = { el, ...range, from, to, url: location.href, width: vw };
+  if (edge) el.scrollTo({ top: edge === 'from' ? range.start : range.end - el.clientHeight, behavior: 'instant' });
+  return range;
+}
+
+// With `partial` the capture is the part set by affrescoMarkRange: only what
+// it scrolls is expanded, and every other scroll container stays as it is.
+async function affrescoPrepare(mode, partial = false) {
   if (window.__affresco) {
     return { error: 'a capture is already in progress on this page' };
   }
   const state = { styles: new Map(), scrolls: [], spacer: null };
+  const mark = partial ? window.__affrescoRange : null;
   window.__affresco = state;
 
   const set = (el, prop, value) => {
@@ -24,15 +69,27 @@ async function affrescoPrepare(mode) {
   // No page scrollbar: the width measured here stays the width of the capture
   // (the scrollbar would disappear only while capturing, cutting the right edge).
   set(document.documentElement, 'scrollbar-width', 'none');
+  set(document.documentElement, 'scroll-behavior', 'auto');
   await frame();
   const vh = window.innerHeight;
   const elements = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
 
-  // 1. Scroll the window and every scroll container back to the top.
+  // The scroll container of a partial capture, when the page does not scroll as
+  // a document, and the page position where the capture starts.
+  const inner = mark && mark.el !== root ? mark.el : null;
+  const origin = mark && !inner ? mark.start : 0;
+
+  // 1. Scroll the window and every scroll container back to the top, or to the
+  //    start of a partial capture.
   state.scrolls.push([root, root.scrollLeft, root.scrollTop]);
-  window.scrollTo(0, 0);
+  window.scrollTo(0, origin);
   const scrollers = [];
-  for (const el of elements) {
+  if (inner) {
+    scrollers.push(inner);
+    state.scrolls.push([inner, inner.scrollLeft, inner.scrollTop]);
+    inner.scrollTo({ top: mark.start, behavior: 'instant' });
+  }
+  for (const el of mark ? [] : elements) {
     if (el === root || el.scrollHeight <= el.clientHeight + 1) continue;
     const s = getComputedStyle(el);
     if (!/(auto|scroll)/.test(s.overflowY)) continue;
@@ -44,7 +101,15 @@ async function affrescoPrepare(mode) {
   }
   await frame();
 
-  // 2. Record fixed elements (outermost only) while the page is at the top.
+  // Bottom edge, in the window, of what scrolls.
+  const markBottom = inner ? Math.min(vh, inner.getBoundingClientRect().bottom) : vh;
+  // Page position where the content of a partial capture ends.
+  const cut = () => {
+    if (!mark) return Infinity;
+    return inner ? inner.getBoundingClientRect().bottom + window.scrollY : mark.end;
+  };
+
+  // 2. Record fixed elements (outermost only) at this position.
   const fixed = [];
   const sticky = [];
   for (const el of elements) {
@@ -54,7 +119,7 @@ async function affrescoPrepare(mode) {
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) continue;
     if (s.position === 'sticky') {
-      sticky.push(el);
+      sticky.push({ el, r });
       continue;
     }
     if (fixed.some((f) => f.el.contains(el))) continue;
@@ -105,6 +170,8 @@ async function affrescoPrepare(mode) {
     if (scrollers.some((s) => s.contains(el) || el.contains(s))) continue;
     if (fixed.some((f) => f.el.contains(el))) continue;
     if (layer && (layer.el.contains(el) || covered(r))) continue;
+    // Below the top of the page only sticky columns follow the window.
+    if (origin > 0 && !sticky.some((s) => s.el.contains(el))) continue;
     columns.push({ el, r });
   }
 
@@ -120,11 +187,22 @@ async function affrescoPrepare(mode) {
   unlock(document.documentElement);
   if (document.body) unlock(document.body);
   for (const el of scrollers) {
-    unlock(el);
+    if (el !== inner) unlock(el);
     // Inside the layer the unlocking stops at the layer: the shell around it
     // keeps its size.
     const stop = layer && layer.el.contains(el) ? layer.el.parentElement : document.body;
     for (let p = el.parentElement; p && p !== stop; p = p.parentElement) unlock(p);
+  }
+  if (inner) {
+    // As tall as its part to capture, and scrolled to its start. The space of
+    // the scrollbar stays, so the content does not reflow.
+    const s = getComputedStyle(inner);
+    const height = `${mark.end - mark.start + parseFloat(s.borderTopWidth) + parseFloat(s.borderBottomWidth)}px`;
+    set(inner, 'box-sizing', 'border-box');
+    for (const prop of ['height', 'min-height', 'max-height']) set(inner, prop, height);
+    set(inner, 'scrollbar-gutter', 'stable');
+    set(inner, 'overflow', 'hidden');
+    inner.scrollTo({ top: mark.start, behavior: 'instant' });
   }
   if (layer) {
     // Out of the fixed position, at the same place, as tall as its content.
@@ -143,12 +221,20 @@ async function affrescoPrepare(mode) {
   }
 
   // 4. Sticky elements sit at their natural place when the page is at the top.
-  for (const el of sticky) set(el, 'position', 'static');
+  //    In a partial capture they stay where they are at its start.
+  for (const { el } of sticky) set(el, 'position', 'static');
+  for (const { el, r } of mark ? sticky : []) {
+    const offset = r.top - el.getBoundingClientRect().top;
+    if (offset <= 0.5) continue;
+    set(el, 'position', 'relative');
+    set(el, 'inset', `${offset}px auto auto auto`);
+  }
   // Hover tooltips left over from the mouse position.
   for (const el of document.querySelectorAll('[role="tooltip"]')) set(el, 'display', 'none');
 
   // 5. Scroll through the page so lazy content (IntersectionObserver,
   //    loading="lazy") is requested, then wait for the network to go quiet.
+  //    A partial capture stops at its end.
   await frame();
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let requests = 0;
@@ -166,11 +252,11 @@ async function affrescoPrepare(mode) {
         requestAnimationFrame(() => requestAnimationFrame(resolve));
         setTimeout(resolve, 1000);
       });
-    for (let y = step, i = 0; y < pageBottom() && i < 60; y += step, i++) {
+    for (let y = origin + step, i = 0; y < Math.min(pageBottom(), cut()) && i < 60; y += step, i++) {
       window.scrollTo(0, y);
       await Promise.all([sleep(120), rendered()]);
     }
-    window.scrollTo(0, 0);
+    window.scrollTo(0, origin);
   }
   const t0 = performance.now();
   let seen = requests;
@@ -184,7 +270,15 @@ async function affrescoPrepare(mode) {
     await sleep(100);
   }
   observer.disconnect();
+  if (inner) inner.scrollTo({ top: mark.start, behavior: 'instant' });
   await frame();
+
+  // From here on the page does not see its scrolling: a script would change the
+  // bars it shows at the start of the part (pinned or compact headers).
+  if (origin > 0) {
+    state.mute = (e) => e.stopImmediatePropagation();
+    window.addEventListener('scroll', state.mute, true);
+  }
 
   // 6. Height of the real content: the lowest thing that paints (text,
   //    media, controls, boxes with background or border). Empty boxes and
@@ -193,8 +287,10 @@ async function affrescoPrepare(mode) {
   const media = /^(img|svg|canvas|video|iframe|input|textarea|select|button|object|embed|hr)$/;
   const transparent = /^(transparent|rgba\(0, 0, 0, 0\))$/;
   const inFixed = (node) => fixed.some((f) => f.el.contains(node));
-  let contentBottom = 0;
+  // What a partial capture leaves out of its container does not count.
+  let contentBottom = inner ? inner.getBoundingClientRect().bottom : 0;
   for (const el of body.querySelectorAll('*')) {
+    if (inner?.contains(el)) continue;
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0 || r.height >= docHeight * 0.9) continue;
     const s = getComputedStyle(el);
@@ -209,7 +305,7 @@ async function affrescoPrepare(mode) {
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (!n.textContent.trim()) continue;
+    if (!n.textContent.trim() || inner?.contains(n)) continue;
     range.selectNodeContents(n);
     const r = range.getBoundingClientRect();
     if (r.height === 0 || r.bottom <= contentBottom || inFixed(n)) continue;
@@ -224,6 +320,14 @@ async function affrescoPrepare(mode) {
     // The layer ends the page, with the margin it had below it in the window.
     const layerBottom = layer.el.getBoundingClientRect().bottom + window.scrollY + (vh - layer.r.bottom);
     contentHeight = Math.max(contentHeight, Math.ceil(layerBottom));
+  }
+  if (inner) {
+    // Below the container, as much as the window shows there.
+    contentHeight = Math.min(docHeight, Math.ceil(contentBottom), Math.ceil(cut()) + vh - markBottom);
+  } else if (mark) {
+    // From here on, the height of the part; a blank end of the page counts only
+    // to fill the first window.
+    contentHeight = Math.max(Math.min(contentHeight, mark.end) - origin, Math.min(vh, mark.end - origin));
   }
 
   // 7. Fixed elements: hide them, or pin them as absolute boxes on the page.
@@ -247,28 +351,41 @@ async function affrescoPrepare(mode) {
       set(f.el, 'height', `${f.r.height}px`);
     }
     pageHeight = contentHeight + Math.ceil(bottomRoom);
-    if (pageHeight > docHeight) {
+    // Bars over the scrolling content cover the end of a partial capture, as
+    // they do in the window: only those below it need room.
+    if (inner) pageHeight = Math.max(contentHeight, Math.ceil(cut() + Math.min(bottomRoom, vh - markBottom)));
+    else if (mark) pageHeight = contentHeight;
+    if (origin + pageHeight > docHeight) {
       // Room at the end of the page for bars anchored to the bottom.
       state.spacer = document.createElement('div');
-      state.spacer.style.cssText = `display:block!important;height:${pageHeight - docHeight}px!important`;
+      state.spacer.style.cssText = `display:block!important;height:${origin + pageHeight - docHeight}px!important`;
       body.appendChild(state.spacer);
     }
     await frame();
     for (const f of fixed) {
       const now = f.el.getBoundingClientRect();
       const targetTop = f.bottom ? pageHeight - (vh - f.r.top) : f.r.top;
-      set(f.el, 'top', `${targetTop - now.top}px`);
+      set(f.el, 'top', `${origin + targetTop - now.top - window.scrollY}px`);
       set(f.el, 'left', `${f.r.left - now.left}px`);
       if (f.fullHeight) set(f.el, 'height', `${pageHeight - f.r.top - (vh - f.r.bottom)}px`);
     }
   }
 
+  const bottom = Math.max(docHeight, origin + pageHeight);
   for (const c of columns) {
+    const style = c.el.getAttribute('style');
     // Columns along the layer keep the margin below them.
     const h = `${pageHeight - c.r.top - (vh - c.r.bottom)}px`;
     set(c.el, 'height', h);
     set(c.el, 'min-height', h);
     set(c.el, 'max-height', 'none');
+    // Not a side column: a box with the rest of the page below it, which ends
+    // at the bottom of the window by chance. Stretched, it would push the
+    // content out of the capture.
+    if (pageBottom() > bottom + 100) {
+      if (style === null) c.el.removeAttribute('style');
+      else c.el.setAttribute('style', style);
+    }
   }
 
   window.scrollTo(0, 0);
@@ -276,10 +393,23 @@ async function affrescoPrepare(mode) {
   return {
     width: root.clientWidth,
     height: pageHeight,
+    // Page position of the first row of the capture.
+    top: origin,
     dpr: window.devicePixelRatio || 1,
     viewportWidth: window.innerWidth,
     // Visible content area, without scrollbars.
     clientHeight: root.clientHeight,
+    title: document.title,
+    url: location.href,
+  };
+}
+
+// Size and address of the window as it is, for captures that leave the page
+// untouched.
+function affrescoWindow() {
+  return {
+    width: window.innerWidth,
+    height: window.innerHeight,
     title: document.title,
     url: location.href,
   };
@@ -293,6 +423,7 @@ function affrescoRestore() {
     else el.setAttribute('style', style);
   }
   if (state.spacer) state.spacer.remove();
+  if (state.mute) window.removeEventListener('scroll', state.mute, true);
   for (const [el, left, top] of state.scrolls) {
     if (el === (document.scrollingElement || document.documentElement)) window.scrollTo(left, top);
     else {
@@ -303,19 +434,50 @@ function affrescoRestore() {
   delete window.__affresco;
 }
 
-// Scrolling fallback step: scrolls to `to` and hides fixed/sticky elements
-// that pages show only after scrolling (compact headers, back-to-top buttons),
-// so they do not repeat in every stitched piece. Returns the real scroll top.
+// Scrolling fallback step: scrolls to `to` and hides the fixed elements that
+// pages show only after scrolling (compact headers, back-to-top buttons), so
+// they do not repeat in every stitched piece. Sticky elements go back to their
+// natural place. Only what stays put is hidden: hiding an element hides all it
+// holds, and some wrappers of the whole page count as fixed or sticky without
+// being so. Returns the real scroll top.
 async function affrescoScrollTo(to) {
+  const positioned = (position) =>
+    [...document.body.querySelectorAll('*')].filter((el) => getComputedStyle(el).position === position);
+  // Boxes in the fixed elements, before scrolling.
+  const tops = new Map();
+  if (to > 0) {
+    for (const fixed of positioned('fixed')) {
+      for (const el of [fixed, ...fixed.querySelectorAll('*')]) {
+        if (tops.has(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) tops.set(el, r.top);
+      }
+    }
+  }
+  const from = window.scrollY;
   window.scrollTo(0, to);
+  const distance = window.scrollY - from;
+  const scrolled = new Set();
+  if (distance !== 0) {
+    for (const [el, top] of tops) {
+      if (Math.abs(el.getBoundingClientRect().top - top + distance) < 1) scrolled.add(el);
+    }
+  }
   await new Promise((resolve) => setTimeout(resolve, 150));
   const state = window.__affresco;
   if (state && to > 0) {
-    for (const el of document.body.querySelectorAll('*')) {
-      const p = getComputedStyle(el).position;
-      if (p !== 'fixed' && p !== 'sticky') continue;
+    const set = (el, prop, value) => {
       if (!state.styles.has(el)) state.styles.set(el, el.getAttribute('style'));
-      el.style.setProperty('visibility', 'hidden', 'important');
+      el.style.setProperty(prop, value, 'important');
+    };
+    for (const el of positioned('sticky')) {
+      set(el, 'position', 'relative');
+      set(el, 'inset', 'auto');
+    }
+    // Without a movement there is no telling what stays put.
+    for (const el of distance === 0 ? [] : positioned('fixed')) {
+      if (scrolled.has(el) || [...el.querySelectorAll('*')].some((e) => scrolled.has(e))) continue;
+      set(el, 'visibility', 'hidden');
     }
     await new Promise((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -460,11 +622,12 @@ async function affrescoInnerPrepare() {
 }
 
 // Scrolls the container of affrescoInnerPrepare to `to` and returns the real
-// scroll top once the content is drawn.
-async function affrescoInnerScrollTo(to) {
+// scroll top once the content is drawn. The `first` shot of a partial capture
+// keeps the boxes that do not scroll.
+async function affrescoInnerScrollTo(to, first = false) {
   const state = window.__affrescoInner;
   if (!state) return null;
-  if (to > 0) {
+  if (to > 0 && !first) {
     for (const e of state.overlays) {
       if (!state.styles.has(e)) state.styles.set(e, e.getAttribute('style'));
       e.style.setProperty('visibility', 'hidden', 'important');

@@ -25,8 +25,9 @@ const errorText = (err) => String(err?.message ?? err);
 
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   let job;
-  if (msg?.type === 'capture') job = captureDirect(msg.tabId, msg.mode, Boolean(msg.save));
-  else if (msg?.type === 'preview') job = capturePreview(msg.tabId, msg.mode);
+  if (msg?.type === 'capture') job = captureDirect(msg.tabId, msg.options, Boolean(msg.save));
+  else if (msg?.type === 'preview') job = capturePreview(msg.tabId, msg.options);
+  else if (msg?.type === 'scroll') job = scrollToEdge(msg.tabId, msg.options, msg.edge);
   else return false;
   job
     .then((result) => sendResponse({ ok: true, ...result }))
@@ -38,10 +39,10 @@ api.commands.onCommand.addListener(async (command) => {
   if (command !== 'capture-preview') return;
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   if (!tab) return;
-  const { mode = 'keep' } = await api.storage.local.get('mode');
+  const options = await api.storage.local.get(['mode', 'area', 'from', 'to']);
   try {
     await api.action.setBadgeText({ tabId: tab.id, text: '...' });
-    await capturePreview(tab.id, mode);
+    await capturePreview(tab.id, options);
     await api.action.setBadgeText({ tabId: tab.id, text: '' });
   } catch (err) {
     await api.action.setBadgeText({ tabId: tab.id, text: 'ERR' });
@@ -50,8 +51,8 @@ api.commands.onCommand.addListener(async (command) => {
 });
 
 // Capture for the popup's Copy/Save buttons: the image goes back as a data URL.
-async function captureDirect(tabId, mode, save) {
-  const shot = await capture(tabId, mode);
+async function captureDirect(tabId, options, save) {
+  const shot = await capture(tabId, options);
   if (save && isFirefox) {
     // Firefox closes the popup when the download starts, revoking its blob
     // URLs: the download is started from here instead.
@@ -65,8 +66,8 @@ async function captureDirect(tabId, mode, save) {
 }
 
 // Capture stored in IndexedDB and shown in a preview tab next to the page.
-async function capturePreview(tabId, mode) {
-  const { dataUrl, ...meta } = await capture(tabId, mode);
+async function capturePreview(tabId, options) {
+  const { dataUrl, ...meta } = await capture(tabId, options);
   const blob = await (await fetch(dataUrl)).blob();
   const id = await affrescoStore.add({ ...meta, blob, created: Date.now() });
   const tab = await api.tabs.get(tabId);
@@ -106,7 +107,13 @@ function outputScale(m) {
   return Math.min(m.dpr, bySide, byArea);
 }
 
-async function capture(tabId, mode) {
+// Options of a capture, as chosen in the popup:
+//   mode: fixed elements, 'keep' or 'hide';
+//   area: 'full' page, 'visible' window or 'part', between the scroll
+//   percentages `from` and `to` (see affrescoMarkRange).
+async function capture(tabId, { mode = 'keep', area = 'full', from = 0, to = 100 } = {}) {
+  if (area === 'visible') return captureVisible(tabId);
+  const part = area === 'part' && (from > 0 || to < 100) ? [from, to] : null;
   let attached = false;
   try {
     if (hasDebugger) {
@@ -115,9 +122,10 @@ async function capture(tabId, mode) {
       // The "debugging this browser" bar resizes the viewport: let it settle.
       await waitForStableViewport(tabId);
     }
-    const inner = await captureShell(tabId, mode);
+    const inner = await captureShell(tabId, mode, part);
     if (inner) return inner;
-    const m = await run(tabId, affrescoPrepare, [mode]);
+    if (part) await run(tabId, affrescoMarkRange, part);
+    const m = await run(tabId, affrescoPrepare, [mode, Boolean(part)]);
     if (!m) throw new Error('page did not respond');
     if (m.error) throw new Error(m.error);
     const scale = outputScale(m);
@@ -139,21 +147,49 @@ async function capture(tabId, mode) {
   }
 }
 
+// Scrolls the page to the start ('from') or the end ('to') of a partial
+// capture, while the popup slider moves. Application frames the extension cannot script are left
+// alone: the debugger is attached only to capture.
+async function scrollToEdge(tabId, { from, to }, edge) {
+  const shell = await run(tabId, affrescoShell);
+  const target = shell ? await scriptableFrame(tabId, shell.frame) : { run: (...args) => run(tabId, ...args) };
+  if (!target) return { scrolled: false };
+  await target.run(affrescoMarkRange, [from, to, edge]);
+  return { scrolled: true };
+}
+
+// The window as it is on screen: the page is neither scrolled nor changed, and
+// the debugger is not needed.
+async function captureVisible(tabId) {
+  const m = await run(tabId, affrescoWindow);
+  if (!m) throw new Error('page did not respond');
+  const { windowId } = await api.tabs.get(tabId);
+  const dataUrl = await api.tabs.captureVisibleTab(windowId, { format: 'png' });
+  return { dataUrl, filename: fileName(m.url), ...m };
+}
+
 // Pages that are a frame around one iframe whose content scrolls inside it
 // (Word and Excel on SharePoint and OneDrive): the content is drawn only near
 // the window, so it is captured by scrolling its container and stitching the
 // shots. Returns null when the page is not such a frame.
-async function captureShell(tabId, mode) {
+async function captureShell(tabId, mode, part) {
   const shell = await run(tabId, affrescoShell).catch(() => null);
   if (!shell) return null;
   const frame = await openFrame(tabId, shell.frame);
   if (!frame) return null;
   try {
+    const mark = part ? await frame.run(affrescoMarkRange, part) : null;
     const s = await frame.run(affrescoInnerPrepare);
     if (!s) return null;
     if (s.error) throw new Error(s.error);
     // Scroll container in page coordinates.
     const box = { x: shell.frame.x + s.x, y: shell.frame.y + s.y, width: s.width, height: s.height };
+    // Content to capture: all of it or a part, never less than the container
+    // shows.
+    const end = Math.min(s.scrollHeight, mark?.end ?? Infinity);
+    let start = Math.max(0, Math.min(mark?.start ?? 0, end - box.height));
+    if (start > 0) start = (await frame.run(affrescoInnerScrollTo, [start, true])) ?? 0;
+    const contentHeight = Math.max(box.height, end - start);
     const keep = mode !== 'hide';
     // Keep: the page around the container (toolbars above, status bar below)
     // appears once, at its place. Hide: only the content of the container.
@@ -161,7 +197,7 @@ async function captureShell(tabId, mode) {
     const origin = keep ? { x: 0, y: box.y } : { x: box.x, y: 0 };
     const m = {
       width: keep ? shell.viewportWidth : box.width,
-      height: origin.y + s.scrollHeight + below,
+      height: origin.y + contentHeight + below,
       dpr: shell.dpr,
     };
     const scale = outputScale(m);
@@ -179,7 +215,7 @@ async function captureShell(tabId, mode) {
     // First shot: the container with its frozen band, and the page above it.
     const first = keep ? { x: 0, y: 0, width: shell.viewportWidth, height: box.y + box.height } : box;
     draw(await shoot(first), first, 0, 0);
-    if (keep) fillSides(ctx, scale, box, shell.viewportWidth, s.scrollHeight - box.height);
+    if (keep) fillSides(ctx, scale, box, shell.viewportWidth, contentHeight - box.height);
     // Then the content below the band, one container height at a time. Each
     // shot leaves out an edge below the band and the next one covers the
     // bottom edge of the previous: shadows drawn along the edges of the
@@ -187,16 +223,16 @@ async function captureShell(tabId, mode) {
     const edge = Math.min(EDGE, Math.floor((box.height - s.band) / 4));
     const step = box.height - s.band - 2 * edge;
     const rest = { x: box.x, y: box.y + s.band + edge, width: box.width, height: box.height - s.band - edge };
-    let top = 0;
-    for (let i = 0; top + box.height < s.scrollHeight - 1 && i < 500; i++) {
+    let top = start;
+    for (let i = 0; top + box.height < start + contentHeight - 1 && i < 500; i++) {
       const next = await frame.run(affrescoInnerScrollTo, [top + step]);
       if (next === null || next <= top) break;
       top = next;
-      draw(await shoot(rest), rest, rest.x - origin.x, origin.y + top + s.band + edge);
+      draw(await shoot(rest), rest, rest.x - origin.x, origin.y + top - start + s.band + edge);
     }
     if (below > 0) {
       const bar = { x: 0, y: box.y + box.height, width: shell.viewportWidth, height: below };
-      draw(await shoot(bar), bar, 0, origin.y + s.scrollHeight);
+      draw(await shoot(bar), bar, 0, origin.y + contentHeight);
     }
     return {
       dataUrl: await canvasToDataUrl(canvas),
@@ -238,21 +274,8 @@ function fillSides(ctx, scale, box, viewportWidth, height) {
 // Chromium, frames of other sites (rendered by another process) go through
 // the debugger's child sessions, which need no host permission.
 async function openFrame(tabId, rect) {
-  const fits = (size) =>
-    size && !size.top && Math.abs(size.width - rect.width) <= 2 && Math.abs(size.height - rect.height) <= 2;
-  const results = await api.scripting
-    .executeScript({ target: { tabId, allFrames: true }, func: affrescoFrameSize })
-    .catch(() => []);
-  const hit = results.find((r) => r.frameId !== 0 && fits(r.result));
-  if (hit) {
-    return {
-      run: async (func, args = []) => {
-        const [res] = await api.scripting.executeScript({ target: { tabId, frameIds: [hit.frameId] }, func, args });
-        return res?.result;
-      },
-    };
-  }
-  if (!hasDebugger) return null;
+  const frame = await scriptableFrame(tabId, rect);
+  if (frame || !hasDebugger) return frame;
   const sessions = [];
   const onEvent = (source, method, params) => {
     if (source.tabId !== tabId || source.sessionId || method !== 'Target.attachedToTarget') return;
@@ -274,9 +297,27 @@ async function openFrame(tabId, rect) {
   }
   for (const sessionId of sessions) {
     const run = (func, args = []) => evaluateIn({ tabId, sessionId }, func, args);
-    if (fits(await run(affrescoFrameSize).catch(() => null))) return { run };
+    if (frameFits(await run(affrescoFrameSize).catch(() => null), rect)) return { run };
   }
   return null;
+}
+
+// Recognizes the frame by the size reported by affrescoFrameSize.
+const frameFits = (size, rect) =>
+  size && !size.top && Math.abs(size.width - rect.width) <= 2 && Math.abs(size.height - rect.height) <= 2;
+
+async function scriptableFrame(tabId, rect) {
+  const results = await api.scripting
+    .executeScript({ target: { tabId, allFrames: true }, func: affrescoFrameSize })
+    .catch(() => []);
+  const hit = results.find((r) => r.frameId !== 0 && frameFits(r.result, rect));
+  if (!hit) return null;
+  return {
+    run: async (func, args = []) => {
+      const [res] = await api.scripting.executeScript({ target: { tabId, frameIds: [hit.frameId] }, func, args });
+      return res?.result;
+    },
+  };
 }
 
 async function evaluateIn(target, func, args) {
@@ -337,7 +378,7 @@ async function captureDebugger(tabId, m, scale) {
   // window.
   await api.debugger.sendCommand(target, 'Emulation.setDeviceMetricsOverride', {
     width: m.viewportWidth,
-    height: m.height,
+    height: m.top + m.height,
     deviceScaleFactor: 0,
     mobile: false,
   });
@@ -347,7 +388,7 @@ async function captureDebugger(tabId, m, scale) {
     const { data } = await api.debugger.sendCommand(target, 'Page.captureScreenshot', {
       format: 'png',
       fromSurface: true,
-      clip: { x: 0, y: 0, width: m.width, height: m.height, scale: scale / m.dpr },
+      clip: { x: 0, y: m.top, width: m.width, height: m.height, scale: scale / m.dpr },
     });
     return `data:image/png;base64,${data}`;
   } finally {
@@ -362,7 +403,7 @@ async function captureRects(tabId, m, scale) {
     const h = Math.min(RECT_CHUNK, m.height - y);
     const url = await api.tabs.captureTab(tabId, {
       format: 'png',
-      rect: { x: 0, y, width: m.width, height: h },
+      rect: { x: 0, y: m.top + y, width: m.width, height: h },
       scale,
     });
     const bitmap = await createImageBitmap(await (await fetch(url)).blob());
@@ -379,7 +420,7 @@ async function captureScrolling(tabId, m, scale) {
   const { windowId } = await api.tabs.get(tabId);
   const { canvas, ctx } = makeCanvas(m, scale);
   for (let y = 0; y < m.height; y += m.clientHeight) {
-    const top = await run(tabId, affrescoScrollTo, [y]);
+    const top = await run(tabId, affrescoScrollTo, [m.top + y]);
     // Chromium allows two captureVisibleTab calls per second.
     if (y > 0 && !isFirefox) await sleep(550);
     const url = await api.tabs.captureVisibleTab(windowId, { format: 'png' });
@@ -389,7 +430,7 @@ async function captureScrolling(tabId, m, scale) {
     ctx.drawImage(
       bitmap,
       0, 0, Math.round(m.width * px), Math.round(m.clientHeight * px),
-      0, Math.round(top * scale), Math.round(m.width * scale), Math.round(m.clientHeight * scale),
+      0, Math.round((top - m.top) * scale), Math.round(m.width * scale), Math.round(m.clientHeight * scale),
     );
     bitmap.close();
   }

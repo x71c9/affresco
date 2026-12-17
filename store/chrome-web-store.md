@@ -30,7 +30,7 @@ Dashboards, admin panels and settings pages rarely scroll as a document: the con
 - the blank space after the content is trimmed
 - the page is restored exactly as it was, scroll position included
 
-After the capture, a preview tab shows the whole page in one view; Copy puts the image in the clipboard, Save PNG downloads it. Copy and Save PNG also work directly from the toolbar popup, without preview. Fixed bars can also be left out of the capture (Hide mode).
+After the capture, a preview tab shows the whole page in one view; Copy puts the image in the clipboard, Save PNG downloads it. Copy and Save PNG also work directly from the toolbar popup, without preview. Fixed bars can also be left out of the capture (Hide mode). A slider that scrolls the page sets where the capture starts and ends; another option takes only the visible window without scrolling.
 
 Shortcuts: Alt+Shift+S opens the popup, Alt+Shift+F captures and opens the preview. Both can be changed in the browser settings.
 
@@ -60,7 +60,7 @@ Takes a full page screenshot of the current tab, shows it in a preview and copie
 - downloads:
   `Saves the captured image as a PNG file when the user clicks Save PNG.`
 - storage:
-  `Remembers the fixed elements mode (keep or hide) chosen in the popup, so the keyboard shortcut uses it too.`
+  `Remembers the area to capture and the fixed elements mode chosen in the popup, so the keyboard shortcut uses them too.`
 
 ### Remote code
 

@@ -38,8 +38,8 @@ Packages of every version are also attached to the
 
 ## Usage
 
-The toolbar button opens a popup with the fixed elements mode and three
-actions:
+The toolbar button opens a popup with the area to capture, the fixed elements
+mode and three actions:
 
 - **Preview**: captures the page and opens a preview tab next to it. The
   preview fits the whole capture in the window or shows it at actual size
@@ -47,6 +47,12 @@ actions:
   (`Ctrl+S`).
 - **Copy** and **Save PNG**: capture and copy or save directly, without
   preview.
+
+| Area | Capture |
+| ---- | ------- |
+| Full page | The whole page |
+| Visible window, no scrolling | The window as it is on screen, at its scroll position: the page is neither scrolled nor changed, and the fixed elements mode does not apply |
+| Part of the page | From a start to an end set with the two handles of a slider, shown when the option is selected. The page scrolls along with them: the top of the window is where the capture starts, the bottom is where it ends. Fixed and sticky elements stay around the part as they are in the window; what is outside is not loaded |
 
 | Mode | Fixed sidebars, headers and bars |
 | ---- | -------------------------------- |
@@ -56,7 +62,7 @@ actions:
 | Shortcut | Action |
 | -------- | ------ |
 | `Alt+Shift+S` | Opens the popup |
-| `Alt+Shift+F` | Captures with the last used mode and opens the preview |
+| `Alt+Shift+F` | Captures with the last used area and mode and opens the preview |
 
 Shortcuts can be changed in `chrome://extensions/shortcuts` (Chromium) and in
 `about:addons` > gear menu > Manage Extension Shortcuts (Firefox).
@@ -77,17 +83,22 @@ Before the capture, a script injected into the current tab:
    removes the focus from the active element;
 5. scrolls through the page so lazy content (IntersectionObserver,
    `loading="lazy"`) is requested, then waits until no network request
-   completes for 700 ms (at most 6 s);
+   completes for 700 ms (at most 6 s); a partial capture scrolls only its part;
 6. computes the content height from the lowest element that paints (text,
    media, controls, boxes with background or border), ignoring wrappers as tall
-   as the page, and trims the blank area below it;
+   as the page, and trims the blank area below it; a partial capture ends
+   where the slider was set;
 7. keeps fixed elements as absolutely positioned boxes (keep mode) or hides
    them (hide mode);
 8. stretches narrow side columns sized to the viewport to the end of the page,
-   together with the nested boxes that span the same height.
+   together with the nested boxes that span the same height; a box that would
+   push the rest of the page down is not a side column and keeps its size.
 
 The page is then captured and every change is reverted, scroll positions
 included.
+
+The visible window skips all of this: it is a single `tabs.captureVisibleTab`
+shot, without the `debugger` API.
 
 ### Full-screen layers
 
@@ -141,7 +152,7 @@ The scroll position of the container is restored after the capture.
 | `debugger` (Chromium only) | Call the browser screenshot function on the current tab; attached for one capture and detached right after. Chromium shows the "started debugging this browser" bar meanwhile |
 | `clipboardWrite` | Copy the capture to the clipboard |
 | `downloads` | Save the capture as PNG |
-| `storage` | Remember the fixed elements mode |
+| `storage` | Remember the area and the fixed elements mode |
 
 See [PRIVACY.md](PRIVACY.md): no data is collected.
 
@@ -149,6 +160,12 @@ See [PRIVACY.md](PRIVACY.md): no data is collected.
 
 - Captures are downscaled to stay below 16384 px (Chromium) or 32000 px
   (Firefox) on the longest side.
+- Without moving the slider first (keyboard shortcut), the percentages of a
+  partial capture refer to the page height before the capture.
+- A partial capture expands only what the slider scrolls: other scroll
+  containers stay as they are in the window.
+- Application frames from another site do not follow the slider: they scroll
+  only during the capture.
 - Content still loading after the 6 s wait is captured in its loading state.
 - Virtualized lists (rows rendered only while visible) show only the rendered
   rows, except in application frames.
